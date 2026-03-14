@@ -16,6 +16,7 @@ type CopilotInternalResponse = {
 			percent_remaining?: number;
 			unlimited?: boolean;
 			overage_permitted?: boolean;
+			overage_count?: number;
 			timestamp_utc?: string;
 		};
 	};
@@ -26,6 +27,8 @@ type UsageState = {
 	entitlement: number;
 	remaining: number;
 	used: number;
+	overageCount: number;
+	overagePermitted: boolean;
 	percentUsed: number;
 	percentRemaining: number;
 	resetAt: string;
@@ -46,8 +49,8 @@ function bar(ratio: number, width: number): { filled: string; empty: string } {
 	};
 }
 
-function usageColorKey(percentUsed: number): "success" | "warning" | "error" {
-	if (percentUsed >= 85) return "error";
+function usageColorKey(percentUsed: number, overageCount: number): "success" | "warning" | "error" {
+	if (overageCount > 0 || percentUsed >= 85) return "error";
 	if (percentUsed >= 60) return "warning";
 	return "success";
 }
@@ -76,6 +79,8 @@ function parseUsage(stdout: string): UsageState {
 	const entitlement = premium.entitlement;
 	const remaining = premium.quota_remaining;
 	const percentRemaining = premium.percent_remaining;
+	const overageCount = premium.overage_count ?? 0;
+	const overagePermitted = premium.overage_permitted ?? false;
 	const resetAt = parsed.quota_reset_date_utc;
 	const updatedAt = premium.timestamp_utc;
 
@@ -83,6 +88,8 @@ function parseUsage(stdout: string): UsageState {
 		typeof entitlement !== "number" ||
 		typeof remaining !== "number" ||
 		typeof percentRemaining !== "number" ||
+		typeof overageCount !== "number" ||
+		typeof overagePermitted !== "boolean" ||
 		typeof resetAt !== "string" ||
 		typeof updatedAt !== "string"
 	) {
@@ -97,6 +104,8 @@ function parseUsage(stdout: string): UsageState {
 		entitlement,
 		remaining,
 		used,
+		overageCount,
+		overagePermitted,
 		percentUsed,
 		percentRemaining,
 		resetAt,
@@ -132,7 +141,7 @@ function applyUI(ctx: ExtensionContext, usage: UsageState | null, showBar: boole
 		return;
 	}
 
-	const color = usageColorKey(usage.percentUsed);
+	const color = usageColorKey(usage.percentUsed, usage.overageCount);
 	ctx.ui.setStatus(STATUS_KEY, undefined);
 
 	ctx.ui.setWidget(
@@ -142,7 +151,15 @@ function applyUI(ctx: ExtensionContext, usage: UsageState | null, showBar: boole
 				const staleWidget = usage.stale ? ` ${widgetTheme.fg("warning", "(stale)")}` : "";
 				const resetText = formatReset(usage.resetAt);
 				const prefix = widgetTheme.fg("accent", "Copilot ");
-				const details = widgetTheme.fg("muted", `${Math.round(usage.percentUsed)}% ${usage.used}/${usage.entitlement} · reset ${resetText}`);
+				const baseDetails = `${Math.round(usage.percentUsed)}% ${usage.used}/${usage.entitlement}`;
+				const overageDetails =
+					usage.overageCount > 0
+						? ` · ${widgetTheme.fg(color, `+${usage.overageCount} overage`)} ${widgetTheme.fg(usage.overagePermitted ? "warning" : "error", usage.overagePermitted ? "allowed" : "blocked")}`
+						: "";
+				const details =
+					widgetTheme.fg("muted", `${baseDetails}`) +
+					overageDetails +
+					widgetTheme.fg("muted", ` · reset ${resetText}`);
 
 				if (!showBar) {
 					return [truncateToWidth(prefix + details + staleWidget, width)];
@@ -151,7 +168,7 @@ function applyUI(ctx: ExtensionContext, usage: UsageState | null, showBar: boole
 				const suffix = ` ${details}${staleWidget}`;
 				const reserved = visibleWidth(prefix) + visibleWidth(suffix);
 				const barWidth = clamp(width - reserved, 8, 28);
-				const ratio = usage.entitlement > 0 ? usage.used / usage.entitlement : 0;
+				const ratio = usage.entitlement > 0 ? clamp(usage.used / usage.entitlement, 0, 1) : 0;
 				const parts = bar(ratio, barWidth);
 				const barText = widgetTheme.fg(color, parts.filled) + widgetTheme.fg("dim", parts.empty);
 				return [truncateToWidth(prefix + barText + suffix, width)];
@@ -246,8 +263,12 @@ export default function copilotUsageWidget(pi: ExtensionAPI) {
 			ensureTimer();
 			await refresh(ctx, true);
 			if (latestUsage && !latestUsage.stale) {
+				const overageText =
+					latestUsage.overageCount > 0
+						? `, +${latestUsage.overageCount} overage (${latestUsage.overagePermitted ? "allowed" : "blocked"})`
+						: "";
 				ctx.ui.notify(
-					`Copilot usage refreshed: ${Math.round(latestUsage.percentUsed)}% used (${latestUsage.used}/${latestUsage.entitlement})`,
+					`Copilot usage refreshed: ${Math.round(latestUsage.percentUsed)}% used (${latestUsage.used}/${latestUsage.entitlement}${overageText})`,
 					"info",
 				);
 			}
