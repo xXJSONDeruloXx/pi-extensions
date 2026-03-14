@@ -1,6 +1,6 @@
 # pi-extensions
 
-Personal pi extensions extracted from `~/.pi/agent/extensions`.
+Personal pi extensions packaged for pi.
 
 ## Included extensions
 
@@ -9,7 +9,23 @@ Personal pi extensions extracted from `~/.pi/agent/extensions`.
 
 ## Install
 
-Copy or symlink the files into your global pi extension directory:
+### From a local path
+
+```bash
+pi install /home/kurt/pi-extensions
+```
+
+### From git
+
+```bash
+pi install git:git@github.com:xXJSONDeruloXx/pi-extensions
+```
+
+Pi will load the package via the `pi` manifest in `package.json`.
+
+## Development
+
+You can also symlink the individual extension files into your global pi extension directory:
 
 ```bash
 mkdir -p ~/.pi/agent/extensions
@@ -21,6 +37,6 @@ Then run `/reload` inside pi.
 
 ## Notes
 
-- These are global pi extensions.
+- This repo is structured as a pi package.
 - The Copilot widget requires the GitHub CLI (`gh`) to be authenticated.
 - The diff footer is most useful in git repos that have an `upstream/master` ref.
