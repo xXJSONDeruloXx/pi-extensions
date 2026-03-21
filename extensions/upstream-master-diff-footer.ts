@@ -1,7 +1,8 @@
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
 
-const STATUS_KEY = "upstream-master-diff";
-const BASE_REF = "upstream/master";
+const UPSTREAM_STATUS_KEY = "upstream-master-diff-upstream";
+const UNCOMMITTED_STATUS_KEY = "upstream-master-diff-uncommitted";
+const BASE_REF_CANDIDATES = ["upstream/master", "upstream/main", "origin/master", "origin/main"] as const;
 
 type DiffStats = {
 	added: number;
@@ -13,6 +14,7 @@ type DiffStats = {
 type FooterStats = {
 	upstream: DiffStats | null;
 	uncommitted: DiffStats | null;
+	baseRef: string | null;
 };
 
 function parseNumstat(output: string): DiffStats {
@@ -31,20 +33,31 @@ function parseNumstat(output: string): DiffStats {
 	return stats;
 }
 
+async function resolveBaseRef(pi: ExtensionAPI): Promise<string | null> {
+	for (const candidate of BASE_REF_CANDIDATES) {
+		const hasBase = await pi.exec("git", ["rev-parse", "--verify", "--quiet", `${candidate}^{commit}`], {
+			timeout: 1500,
+		});
+		if (hasBase.code === 0) {
+			return candidate;
+		}
+	}
+	return null;
+}
+
 async function computeStats(pi: ExtensionAPI): Promise<FooterStats | null> {
 	const inRepo = await pi.exec("git", ["rev-parse", "--is-inside-work-tree"], { timeout: 1500 });
 	if (inRepo.code !== 0 || inRepo.stdout.trim() !== "true") {
 		return null;
 	}
 
+	const baseRef = await resolveBaseRef(pi);
+
 	let upstream: DiffStats | null = null;
-	const hasBase = await pi.exec("git", ["rev-parse", "--verify", "--quiet", `${BASE_REF}^{commit}`], {
-		timeout: 1500,
-	});
-	if (hasBase.code === 0) {
+	if (baseRef) {
 		const diff = await pi.exec(
 			"git",
-			["diff", "--numstat", "--find-renames", "--diff-filter=ACDMRTUXB", BASE_REF],
+			["diff", "--numstat", "--find-renames", "--diff-filter=ACDMRTUXB", baseRef],
 			{ timeout: 4000 },
 		);
 		if (diff.code === 0) {
@@ -67,7 +80,7 @@ async function computeStats(pi: ExtensionAPI): Promise<FooterStats | null> {
 		}
 	}
 
-	return { upstream, uncommitted };
+	return { upstream, uncommitted, baseRef };
 }
 
 function renderDiffStats(ctx: ExtensionContext, stats: DiffStats, label: string): string {
@@ -80,43 +93,48 @@ function renderDiffStats(ctx: ExtensionContext, stats: DiffStats, label: string)
 	return `${plus} ${minus} ${files} ${base}${binary}`;
 }
 
-function renderStatus(ctx: ExtensionContext, stats: FooterStats): string {
-	const sections: string[] = [];
-	if (stats.upstream) {
-		sections.push(renderDiffStats(ctx, stats.upstream, `vs ${BASE_REF}`));
+function setStatuses(ctx: ExtensionContext, stats: FooterStats | null): void {
+	if (!stats) {
+		ctx.ui.setStatus(UPSTREAM_STATUS_KEY, undefined);
+		ctx.ui.setStatus(UNCOMMITTED_STATUS_KEY, undefined);
+		return;
 	}
-	if (stats.uncommitted) {
-		sections.push(renderDiffStats(ctx, stats.uncommitted, "uncommitted"));
-	}
-	return sections.join(` ${ctx.ui.theme.fg("dim", "·")} `);
+
+	ctx.ui.setStatus(
+		UPSTREAM_STATUS_KEY,
+		stats.upstream && stats.baseRef ? renderDiffStats(ctx, stats.upstream, `vs ${stats.baseRef}`) : undefined,
+	);
+	ctx.ui.setStatus(
+		UNCOMMITTED_STATUS_KEY,
+		stats.uncommitted ? renderDiffStats(ctx, stats.uncommitted, "uncommitted") : undefined,
+	);
 }
 
 export default function (pi: ExtensionAPI) {
 	let refreshing = false;
 	let refreshQueued = false;
 
-	const refresh = async (ctx: ExtensionContext) => {
-		if (!ctx.hasUI) return;
+	const refresh = async (ctx: ExtensionContext): Promise<FooterStats | null> => {
+		if (!ctx.hasUI) return null;
 
 		if (refreshing) {
 			refreshQueued = true;
-			return;
+			return null;
 		}
 
 		refreshing = true;
+		let latestStats: FooterStats | null = null;
 		try {
 			do {
 				refreshQueued = false;
 				const stats = await computeStats(pi);
-				if (stats && (stats.upstream || stats.uncommitted)) {
-					ctx.ui.setStatus(STATUS_KEY, renderStatus(ctx, stats));
-				} else {
-					ctx.ui.setStatus(STATUS_KEY, undefined);
-				}
+				latestStats = stats && (stats.upstream || stats.uncommitted) ? stats : null;
+				setStatuses(ctx, latestStats);
 			} while (refreshQueued);
 		} finally {
 			refreshing = false;
 		}
+		return latestStats;
 	};
 
 	const triggerRefresh = async (_event: unknown, ctx: ExtensionContext) => {
@@ -129,10 +147,18 @@ export default function (pi: ExtensionAPI) {
 	pi.on("tool_execution_end", triggerRefresh);
 
 	pi.registerCommand("diff-footer-refresh", {
-		description: `Refresh footer diff status against ${BASE_REF} and uncommitted changes`,
+		description: `Refresh footer diff status against ${BASE_REF_CANDIDATES.join(" / ")} and uncommitted changes`,
 		handler: async (_args, ctx) => {
-			await refresh(ctx);
-			ctx.ui.notify(`Diff footer refreshed against ${BASE_REF} and uncommitted changes`, "info");
+			const stats = await refresh(ctx);
+			if (!stats) {
+				ctx.ui.notify("Diff footer refreshed. No git repo or no changes detected.", "info");
+				return;
+			}
+
+			const baseMessage = stats.baseRef
+				? `against ${stats.baseRef}`
+				: `without an upstream/origin base ref (${BASE_REF_CANDIDATES.join(", ")})`;
+			ctx.ui.notify(`Diff footer refreshed ${baseMessage} and uncommitted changes`, "info");
 		},
 	});
 }

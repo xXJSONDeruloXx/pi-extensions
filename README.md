@@ -5,7 +5,7 @@ Personal pi extensions packaged for pi.
 ## Included extensions
 
 - `extensions/copilot-usage-widget.ts` - shows GitHub Copilot premium request usage in the pi UI and adds refresh/toggle commands.
-- `extensions/upstream-master-diff-footer.ts` - shows diff stats against `upstream/master` plus uncommitted changes in the footer.
+- `extensions/upstream-master-diff-footer.ts` - shows diff stats against the first available base ref from `upstream/master`, `upstream/main`, `origin/master`, or `origin/main`, plus uncommitted changes in the footer.
 
 ## Install
 
@@ -39,4 +39,4 @@ Then run `/reload` inside pi.
 
 - This repo is structured as a pi package.
 - The Copilot widget requires the GitHub CLI (`gh`) to be authenticated.
-- The diff footer is most useful in git repos that have an `upstream/master` ref.
+- The diff footer now falls back through `upstream/master`, `upstream/main`, `origin/master`, and `origin/main` automatically.
